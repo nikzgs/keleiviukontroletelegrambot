@@ -10,18 +10,24 @@ FB_GROUP_URL = os.environ["FB_GROUP_URL"].strip()
 TG_BOT_TOKEN = os.environ["TG_BOT_TOKEN"].strip()
 TG_CHAT_ID = os.environ["TG_CHAT_ID"].strip()
 SEEN_FILE = Path("seen_posts.json")
+CANDIDATE_LIMIT = 5
 MAX_WORDS = 10
+MAX_SEEN = 1000
 
 
-def load_seen() -> set[str]:
+def load_seen() -> list[str]:
     if not SEEN_FILE.exists():
-        return set()
-    return set(json.loads(SEEN_FILE.read_text(encoding="utf-8")))
+        return []
+    data = json.loads(SEEN_FILE.read_text(encoding="utf-8"))
+    if isinstance(data, list):
+        return [str(x) for x in data]
+    return []
 
 
-def save_seen(seen: set[str]) -> None:
+def save_seen(seen: list[str]) -> None:
+    trimmed = seen[-MAX_SEEN:]
     SEEN_FILE.write_text(
-        json.dumps(list(seen)[-1000:], ensure_ascii=False, indent=2),
+        json.dumps(trimmed, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -32,14 +38,17 @@ def clean_text(raw: str) -> str:
     return text
 
 
+def normalize_for_hash(text: str) -> str:
+    # Мягкая нормализация, чтобы пробелы/регистр не плодили дубликаты
+    return re.sub(r"[^\w\s]+", "", text.lower()).strip()
+
+
 def count_words(text: str) -> int:
-    words = re.findall(r"[A-Za-zА-Яа-яЁё0-9]+", clean_text(text))
+    words = re.findall(r"[A-Za-zА-Яа-яЁё0-9]+", text)
     return len(words)
 
 
-def fetch_candidate_texts(url: str) -> list[str]:
-    # Заглушка источника: публичный FB часто отдаёт редирект/логин/капчу с GitHub IP.
-    # При необходимости подмени этот блок на свой источник (прокси/скрапер/фид).
+def fetch_candidate_texts(url: str, limit: int = CANDIDATE_LIMIT) -> list[str]:
     headers = {
         "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
         "Accept-Language": "en-US,en;q=0.9",
@@ -49,11 +58,21 @@ def fetch_candidate_texts(url: str) -> list[str]:
 
     soup = BeautifulSoup(resp.text, "html.parser")
     items: list[str] = []
+    batch_seen: set[str] = set()
+
     for el in soup.select('div[dir="auto"]'):
         txt = clean_text(el.get_text(" ", strip=True))
-        if len(txt) >= 3:
-            items.append(txt)
-    return items[:30]
+        if len(txt) < 3:
+            continue
+        norm = normalize_for_hash(txt)
+        if not norm or norm in batch_seen:
+            continue
+        batch_seen.add(norm)
+        items.append(txt)
+        if len(items) >= limit:
+            break
+
+    return items
 
 
 def send_telegram(text: str) -> None:
@@ -66,23 +85,27 @@ def send_telegram(text: str) -> None:
 
 
 def main() -> None:
-    seen = load_seen()
-    candidates = fetch_candidate_texts(FB_GROUP_URL)
+    seen_list = load_seen()
+    seen_set = set(seen_list)
+
+    candidates = fetch_candidate_texts(FB_GROUP_URL, limit=CANDIDATE_LIMIT)
     posted = 0
 
-    for raw in candidates:
-        post_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        if post_hash in seen:
+    for text in reversed(candidates):
+        norm = normalize_for_hash(text)
+        post_hash = hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+        if post_hash in seen_set:
             continue
 
-        # Фиксируем просмотренный пост сразу, чтобы не гонять по кругу
-        seen.add(post_hash)
+        seen_set.add(post_hash)
+        seen_list.append(post_hash)
 
-        if 0 < count_words(raw) <= MAX_WORDS:
-            send_telegram(raw)
+        if 0 < count_words(text) <= MAX_WORDS:
+            send_telegram(text)
             posted += 1
 
-    save_seen(seen)
+    save_seen(seen_list)
     print(f"Checked: {len(candidates)}, Posted: {posted}")
 
 
