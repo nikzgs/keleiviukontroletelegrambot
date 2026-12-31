@@ -18,8 +18,11 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
-        run: pip install requests beautifulsoup4
+      - name: Install Python deps
+        run: pip install requests playwright
+
+      - name: Install Playwright Chromium
+        run: python -m playwright install --with-deps chromium
 
       - name: Sync posts
         env:
@@ -28,10 +31,10 @@ jobs:
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: python sync_posts.py
 
-      - name: Save seen posts state
+      - name: Save seen posts
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add seen_posts.json
-          git diff --staged --quiet || git commit -m "chore: update seen posts"
+          git diff --staged --quiet || git commit -m "chore: update seen_posts.json"
           git push
